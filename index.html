@@ -45,7 +45,6 @@
         .btn-green { background: var(--green); color: white; margin-top: 15px; }
         .btn-red-outline { background: #fff1f2; color: var(--red); border: 2px solid #ffe4e6; margin-top: 20px; font-size: 0.8rem; }
         
-        /* Statistiky */
         .stat-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; margin-bottom: 25px; }
         .stat-item { background: white; padding: 25px; border-radius: 25px; text-align: center; border: 1px solid #edf2f7; box-shadow: 0 5px 15px rgba(0,0,0,0.02); }
         .stat-item b { font-size: 2rem; color: var(--vlasim-blue); display: block; font-weight: 900; margin-bottom: 5px; }
@@ -62,8 +61,6 @@
 
         .progress-bg { background: #f1f5f9; height: 12px; border-radius: 10px; margin-top: 10px; overflow: hidden; }
         .progress-fill { background: var(--vlasim-blue); height: 100%; border-radius: 10px; transition: width 1s cubic-bezier(0.17, 0.67, 0.83, 0.67); }
-
-        .badge { background: #eef7ff; color: var(--vlasim-blue); padding: 5px 12px; border-radius: 8px; font-size: 0.7rem; font-weight: 900; }
 
         @media (max-width: 900px) { .admin-wrapper { height: auto; } .side { flex: none; width: 100%; height: auto; } }
     </style>
@@ -196,7 +193,6 @@
     const db = getFirestore(app);
     let sales = [];
 
-    // --- ZÁPAS LOGIKA ---
     window.runMatch = async () => {
         const n = document.getElementById("mName").value;
         if(!n) { alert("Zadejte název soupeře!"); return; }
@@ -216,7 +212,6 @@
         }
     };
 
-    // --- PRODUKTY A VSTUPENKY ---
     window.saveProd = async () => {
         const n = document.getElementById("pName").value, p = document.getElementById("pPrice").value, i = document.getElementById("pIcon").value;
         if(n && p) {
@@ -235,7 +230,6 @@
 
     window.deleteItem = async (col, id) => { if(confirm("Smazat položku?")) await deleteDoc(doc(db, col, id)); };
 
-    // --- REALTIME LISTENERS ---
     onSnapshot(collection(db, "produkty"), snap => {
         const l = document.getElementById("pList"); l.innerHTML = "";
         snap.forEach(d => {
@@ -287,7 +281,6 @@
         refreshData();
     });
 
-    // --- HLAVNÍ VÝPOČET STATISTIK ---
     window.refreshData = () => {
         const f = document.getElementById("mFilter").value;
         const filtered = f === "all" ? sales : sales.filter(s => s.zapas === f);
@@ -298,17 +291,11 @@
         filtered.forEach(s => {
             revTotal += s.celkem;
             const isTicket = s.typ === "vstupenka";
-            
-            if(isTicket) revTickets += s.celkem;
-            else revMerch += s.celkem;
-
+            if(isTicket) revTickets += s.celkem; else revMerch += s.celkem;
             s.polozky.forEach(p => {
                 qtyTotal += p.qty;
-                if(isTicket) {
-                    ticketMap[p.name] = (ticketMap[p.name] || 0) + p.qty;
-                } else {
-                    merchMap[p.name] = (merchMap[p.name] || 0) + p.qty;
-                }
+                if(isTicket) ticketMap[p.name] = (ticketMap[p.name] || 0) + p.qty;
+                else merchMap[p.name] = (merchMap[p.name] || 0) + p.qty;
             });
         });
 
@@ -325,8 +312,7 @@
     function renderBars(elementId, dataMap) {
         const area = document.getElementById(elementId);
         const sorted = Object.entries(dataMap).sort((a,b) => b[1] - a[1]);
-        if(!sorted.length) { area.innerHTML = "<p style='font-size:0.8rem; opacity:0.5;'>Žádná data pro toto období.</p>"; return; }
-        
+        if(!sorted.length) { area.innerHTML = "<p style='font-size:0.8rem; opacity:0.5;'>Žádná data.</p>"; return; }
         const max = sorted[0][1];
         area.innerHTML = sorted.map(([name, count]) => `
             <div style="margin-bottom:18px;">
@@ -338,7 +324,7 @@
             </div>`).join("");
     }
 
-    // --- EXPORT ---
+    // --- AGREGACNÍ EXPORT SE SLOUPCI PRO PRODUKTY ---
     window.exportToExcel = (filterType) => {
         const f = document.getElementById("mFilter").value;
         const typeOrders = sales.filter(o => {
@@ -349,17 +335,57 @@
 
         if (!typeOrders.length) { alert("Žádná data pro export!"); return; }
 
-        const rows = [["Datum/ID Zápasu", "Položka", "Množství", "Cena celkem"]];
+        // 1. Najdeme unikátní názvy všech prodaných produktů v daném výběru pro hlavičku
+        const productNames = new Set();
+        typeOrders.forEach(o => o.polozky.forEach(p => productNames.add(p.name)));
+        const sortedProducts = Array.from(productNames).sort();
+
+        // 2. Agregace dat podle zápasu
+        const aggregated = {};
         typeOrders.forEach(o => {
+            if (!aggregated[o.zapas]) {
+                let matchName = o.zapas;
+                let matchDate = "---";
+                if (o.zapas.includes("(") && o.zapas.includes(")")) {
+                    const parts = o.zapas.split("(");
+                    matchName = parts[0].trim();
+                    matchDate = parts[1].split(")")[0].split(" ")[0];
+                }
+
+                aggregated[o.zapas] = {
+                    name: matchName,
+                    date: matchDate,
+                    totalRevenue: 0,
+                    products: {} // Mapa: { "Kulich": 5, "Šála": 2 }
+                };
+                // Inicializace všech produktů na 0
+                sortedProducts.forEach(pn => aggregated[o.zapas].products[pn] = 0);
+            }
+
+            aggregated[o.zapas].totalRevenue += o.celkem;
             o.polozky.forEach(p => {
-                rows.push([o.zapas, p.name, p.qty, p.qty * p.price]);
+                aggregated[o.zapas].products[p.name] += p.qty;
             });
+        });
+
+        // 3. Příprava řádků (Hlavička: Zápas | Datum | Kulich | Šála | ... | Výtěžek)
+        const header = ["Zápas", "Datum", ...sortedProducts, "Celkový výtěžek (Kč)"];
+        const rows = [header];
+        
+        Object.values(aggregated).forEach(item => {
+            const row = [item.name, item.date];
+            // Přidáme počty kusů pro každý produkt v pořadí hlavičky
+            sortedProducts.forEach(pn => {
+                row.push(item.products[pn]);
+            });
+            row.push(item.totalRevenue);
+            rows.push(row);
         });
 
         const ws = XLSX.utils.aoa_to_sheet(rows);
         const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, "Tržby");
-        XLSX.writeFile(wb, `HC_Vlasim_Export_${filterType}.xlsx`);
+        XLSX.utils.book_append_sheet(wb, ws, "Export tržeb");
+        XLSX.writeFile(wb, `HC_Vlasim_Prehled_${filterType}.xlsx`);
     };
 </script>
 </body>
